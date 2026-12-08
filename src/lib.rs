@@ -44,10 +44,10 @@
 //! Preserving lock-free progress guarantees and linearizability across dynamic epoch shifts introduces some operational overhead:
 //!
 //! - **Steady-State:** In a single-producer single-consumer (SPSC) scenario with no active resizes, wrapping a queue (e.g., `Resizable<ArrayQueue>`) achieves roughly **40% of the throughput** of the raw underlying queue.
-//! - **Active Resizing:** Dynamically triggering resizes under load reduces throughput by an additional **~30%** during migration bursts. However, the throughput gained from higher buffer capacity can offset this cost over time.
+//! - **Active Resizing:** Compared to a small fixed capacity queue a `Resizable` queue may exhibit higher throughput than the raw queue if it is allowed to `resize`.
 //! - **Reordering in practice:** Item reordering is rare in practice and depends strongly on the number of threads concurrently invoking [`BoundedCollection::try_pop`] and [`BoundedCollection::try_push`] during an active [`Resizable::resize`].
 //!
-//! Benchmarks can be found in `benches/main_benchmarks.rs`.
+//! Benchmarks can be found in `benches/main_benchmarks.rs`, main findings are recorded in [`benches/README.md`](https://github.com/lmeller-git/mpmc-resize/tree/main/benches/README.md).
 //!
 //! ### Memory Overhead
 //!
