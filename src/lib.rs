@@ -51,7 +51,7 @@
 //!
 //! ### Memory Overhead
 //!
-//! [`Resizable`] always keeps two instances of the wrapped queue alive. Furthermore a stale queue is only deallocated on the next successfull call to [`Resizable::resize`].
+//! After a call to [`Resizable::resize`], [`Resizable`] keeps two instances of the wrapped queue alive. A stale queue is only deallocated on the next successfull call to [`Resizable::resize`].
 //! Thus a transiently allocated queue with a high capacity may be kept alive longer than strictly necessary.
 //! If this is not acceptable, [`Resizable::try_shrink_stale`] or [`Resizable::try_shrink_stale_mut`] may be used.
 //!

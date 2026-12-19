@@ -2,6 +2,7 @@ use crate::{
     BoundedCollection,
     Resizable,
     tests::test_library::{
+        BoundedDeque,
         Drops,
         ResizeLockedDeque,
         drops,
@@ -54,7 +55,10 @@ fn mut_access() {
 
     {
         let parts = queue.parts_mut();
-        assert_eq!(parts[0].len() + parts[1].len(), 1);
+        assert_eq!(
+            parts.0.len() + parts.1.map(|q| q.len()).unwrap_or_default(),
+            1
+        );
     }
 }
 
@@ -75,7 +79,7 @@ fn deconstruct() {
     let mut queue: ResizeLockedDeque<_> = Resizable::with_capacity(4);
     _ = queue.push_mut(42);
 
-    let current_box = queue.into_current();
+    let current_box = queue.into_parts().0;
     assert_eq!(current_box.len(), 1);
 }
 
@@ -84,8 +88,8 @@ fn deconstruct_complete() {
     let mut queue: ResizeLockedDeque<_> = Resizable::with_capacity(4);
     _ = queue.push_mut(100);
 
-    let [left, right] = queue.into_parts();
-    assert_eq!(left.len() + right.len(), 1);
+    let (left, right) = queue.into_parts();
+    assert_eq!(left.len() + right.map(|q| q.len()).unwrap_or_default(), 1);
 }
 
 #[test]
@@ -209,8 +213,8 @@ fn drain_drops() {
 fn free_stale_mut() {
     let mut queue: ResizeLockedDeque<_> = Resizable::with_capacity(2);
 
-    for _ in 0..2 {
-        queue.push_mut(0).unwrap();
+    for i in 0..2 {
+        queue.push_mut(i).unwrap();
     }
 
     assert!(queue.resize(10));
@@ -222,17 +226,18 @@ fn free_stale_mut() {
 
     assert!(!queue.try_shrink_stale());
 
-    for _ in 0..2 {
-        _ = queue.pop_mut().unwrap();
+    for i in 0..2 {
+        assert_eq!(queue.pop_mut(), Some(i));
     }
 
     assert_eq!(queue.len(), 10);
     assert_eq!(queue.capacity(), 10);
-    assert_eq!(queue.parts_mut()[0].capacity(), 2);
-    assert!(queue.parts_mut()[0].is_empty());
+    assert_eq!(queue.parts_mut().1.unwrap().capacity(), 2);
+    assert!(queue.parts_mut().1.unwrap().is_empty());
     assert!(queue.try_shrink_stale_mut());
-    assert_eq!(queue.parts_mut()[0].capacity(), 1);
-    assert!(queue.parts_mut()[0].is_empty());
+    assert!(queue.parts_mut().1.is_none());
+    // shrinking again is a no-op
+    assert!(queue.try_shrink_stale_mut());
     assert_eq!(queue.len(), 10);
     assert_eq!(queue.capacity(), 10);
 }
@@ -241,8 +246,8 @@ fn free_stale_mut() {
 fn free_stale() {
     let mut queue: ResizeLockedDeque<_> = Resizable::with_capacity(2);
 
-    for _ in 0..2 {
-        queue.try_push(0).unwrap();
+    for i in 0..2 {
+        queue.try_push(i).unwrap();
     }
 
     assert!(queue.resize(10));
@@ -254,19 +259,78 @@ fn free_stale() {
 
     assert!(!queue.try_shrink_stale());
 
-    for _ in 0..2 {
-        _ = queue.pop_mut().unwrap();
+    for i in 0..2 {
+        assert_eq!(queue.pop_mut(), Some(i));
     }
 
     assert_eq!(queue.len(), 10);
     assert_eq!(queue.capacity(), 10);
-    assert_eq!(queue.parts_mut()[0].capacity(), 2);
-    assert!(queue.parts_mut()[0].is_empty());
+    assert_eq!(queue.parts_mut().1.unwrap().capacity(), 2);
+    assert!(queue.parts_mut().1.unwrap().is_empty());
     assert!(queue.try_shrink_stale());
-    assert_eq!(queue.parts_mut()[0].capacity(), 1);
-    assert!(queue.parts_mut()[0].is_empty());
+    assert!(queue.parts_mut().1.is_none());
+    // shrinking again is a no-op
+    assert!(queue.try_shrink_stale());
     assert_eq!(queue.len(), 10);
     assert_eq!(queue.capacity(), 10);
+}
+
+#[test]
+fn none_stale() {
+    let mut queue: ResizeLockedDeque<_> = Resizable::with_capacity(2);
+    assert!(queue.stale_mut().is_none());
+    assert!(queue.try_shrink_stale());
+    assert!(queue.try_shrink_stale_mut());
+
+    queue.push_mut(1).unwrap();
+    assert!(queue.drain().eq([1]));
+    queue.clear();
+    assert_eq!(queue.into_iter().next(), None);
+}
+
+#[test]
+fn migrate_empty_stale() {
+    let mut queue: ResizeLockedDeque<u32> = Resizable::with_capacity(2);
+    assert!(queue.resize(4));
+    queue.migrate();
+    assert_eq!(queue.capacity(), 4);
+    assert!(queue.resize(8));
+}
+
+#[test]
+fn resize_panic_safe() {
+    struct PanicsAbove2(BoundedDeque<u32>);
+
+    impl BoundedCollection for PanicsAbove2 {
+        type Item = u32;
+
+        fn with_capacity(capacity: usize) -> Self {
+            assert!(capacity <= 2);
+            Self(BoundedDeque::with_capacity(capacity))
+        }
+
+        fn try_push(&self, item: u32) -> Result<(), u32> {
+            self.0.try_push(item)
+        }
+
+        fn try_pop(&self) -> Option<u32> {
+            self.0.try_pop()
+        }
+
+        fn len(&self) -> usize {
+            self.0.len()
+        }
+
+        fn capacity(&self) -> usize {
+            self.0.capacity()
+        }
+    }
+
+    let queue: Resizable<PanicsAbove2> = Resizable::with_capacity(1);
+    let r = std::panic::catch_unwind(core::panic::AssertUnwindSafe(|| queue.resize(3)));
+    assert!(r.is_err());
+    assert!(queue.resize(2));
+    assert_eq!(queue.capacity(), 2);
 }
 
 #[test]

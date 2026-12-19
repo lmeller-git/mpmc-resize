@@ -1,5 +1,8 @@
 use alloc::boxed::Box;
-use core::{marker::PhantomData, ptr::null_mut};
+use core::{
+    marker::PhantomData,
+    ptr::{NonNull, null_mut},
+};
 
 use crossbeam_utils::CachePadded;
 
@@ -40,18 +43,76 @@ pub struct Resizable<Q> {
     _marker: PhantomData<Box<Q>>,
 }
 
+// Safety:
+// If the wrapped `Q` is both Send and Sync, Resizable can also be Sync.
+// It needs `Q` to be Send, because a call to `Resizable::resize` may deallocate a `Q` on any thread.
+// All operations in this type are atomic.
+unsafe impl<Q: Sync + Send> Sync for Resizable<Q> {}
+// Safety:
+// If the wrapped `Q` is Send, Resizable can also be Send.
+// All operations in this type are atomic.
+unsafe impl<Q: Send> Send for Resizable<Q> {}
+
 impl<Q> Resizable<Q> {
-    /// Constructs a new `Resizable` from two raw [`BoundedCollection`] objects.
-    pub fn from_parts(left: Q, right: Q) -> Self {
+    /// Constructs a new [`Resizable`] from two [`BoundedCollection`] objects.
+    ///
+    /// **Note:** Items contained in it are not reported by
+    /// [`Resizable::len`] and not returned by [`Resizable::try_pop`], and are lost once the stale
+    /// collection is replaced or freed by [`Resizable::resize`] or [`Resizable::try_shrink_stale`].
+    /// Debug builds may panic in that case.
+    pub fn from_parts(active: Q, stale: Q) -> Self {
+        // Safety:
+        // - left and right are owned by this collection.
+        // - left and right are created from `Box` allocations and may thus be dropped by it.
+        unsafe {
+            Self::from_raw_parts(
+                NonNull::from(Box::leak(Box::new(active))),
+                Box::into_raw(Box::new(stale)),
+            )
+        }
+    }
+
+    /// Constructs a new [`Resizable`] from two raw [`BoundedCollection`]s.
+    ///
+    /// For more information refer to [`Resizable::from_parts`].
+    ///
+    /// # Safety
+    ///
+    /// - `active`, and `stale` if non-null, must point to valid, initialized values of `Q`.
+    /// - They must be allocations that can be freed with a call to `drop(Box::from_raw(_))`, e.g. obtained from [`Box::into_raw`].
+    /// - `active` and `stale` must not point to the same allocation.
+    /// - Ownership is transferred to the returned [`Resizable`]. The pointers must not be accessed or freed by the caller afterwards.
+    #[cfg(loom)]
+    pub unsafe fn from_raw_parts(active: NonNull<Q>, stale: *mut Q) -> Self {
         Self {
-            cores: [
-                AtomicPtr::new(Box::into_raw(Box::new(left))),
-                AtomicPtr::new(Box::into_raw(Box::new(right))),
-            ],
-            active_pushes: [AtomicUsize::new(0), AtomicUsize::new(0)].into(),
-            active_reads: [AtomicUsize::new(0), AtomicUsize::new(0)].into(),
-            push_epoch: AtomicUsize::new(0).into(),
-            pop_epoch: AtomicUsize::new(0).into(),
+            cores: [AtomicPtr::new(active.as_ptr()), AtomicPtr::new(stale)],
+            active_pushes: CachePadded::new([AtomicUsize::new(0), AtomicUsize::new(0)]),
+            active_reads: CachePadded::new([AtomicUsize::new(0), AtomicUsize::new(0)]),
+            push_epoch: CachePadded::new(AtomicUsize::new(0)),
+            pop_epoch: CachePadded::new(AtomicUsize::new(0)),
+            is_resizing: AtomicBool::new(false),
+            _marker: PhantomData,
+        }
+    }
+
+    /// Constructs a new [`Resizable`] from two raw [`BoundedCollection`]s.
+    ///
+    /// For more information refer to [`Resizable::from_parts`].
+    ///
+    /// # Safety
+    ///
+    /// - `active`, and `stale` if non-null, must point to valid, initialized values of `Q`.
+    /// - They must be allocations that can be freed with a call to `drop(Box::from_raw(_))`, e.g. obtained from [`Box::into_raw`].
+    /// - `active` and `stale` must not point to the same allocation.
+    /// - Ownership is transferred to the returned [`Resizable`]. The pointers must not be accessed or freed by the caller afterwards.
+    #[cfg(not(loom))]
+    pub const unsafe fn from_raw_parts(active: NonNull<Q>, stale: *mut Q) -> Self {
+        Self {
+            cores: [AtomicPtr::new(active.as_ptr()), AtomicPtr::new(stale)],
+            active_pushes: CachePadded::new([AtomicUsize::new(0), AtomicUsize::new(0)]),
+            active_reads: CachePadded::new([AtomicUsize::new(0), AtomicUsize::new(0)]),
+            push_epoch: CachePadded::new(AtomicUsize::new(0)),
+            pop_epoch: CachePadded::new(AtomicUsize::new(0)),
             is_resizing: AtomicBool::new(false),
             _marker: PhantomData,
         }
@@ -65,15 +126,16 @@ where
     /// Constructs a new `Resizable` with capacity `size`.
     #[track_caller]
     pub fn with_capacity(size: usize) -> Resizable<Q> {
-        // The inactive queue is ocnstructed with a cap of 1, because this allows parts_* API as well as iterator and many queues require a capacity > 0.
-        Self::from_parts(Q::with_capacity(size), Q::with_capacity(1))
+        let active = NonNull::from(Box::leak(Box::new(Q::with_capacity(size))));
+        // Safety:
+        // `active` comes from a leaked `Box` and is owned by the returned `Resizable` only.
+        unsafe { Self::from_raw_parts(active, null_mut()) }
     }
 
     /// Constructs a new `Resizable`
     #[track_caller]
     pub fn new() -> Self {
-        // The inactive queue is ocnstructed with a cap of 1, because this allows parts_* API as well as iterator and many queues require a capacity > 0.
-        Self::from_parts(Q::with_capacity(1), Q::with_capacity(1))
+        Self::with_capacity(1)
     }
 }
 
@@ -130,8 +192,7 @@ where
     pub fn resize(&self, size: usize) -> bool {
         size != 0
             && self.try_replace_stale_and(
-                |_| true,
-                || Q::with_capacity(size),
+                || Box::leak(Box::new(Q::with_capacity(size))),
                 || {
                     #[cfg(loom)]
                     crate::sync::atomic::fence(Ordering::SeqCst);
@@ -140,11 +201,11 @@ where
             )
     }
 
-    /// Attempts to replace the stale collection with a collection of capacity 1.
+    /// Attempts to free the stale collection.
     ///
     /// For more information refer to [`Resizable::resize`].
     pub fn try_shrink_stale(&self) -> bool {
-        self.try_replace_stale_and(|now| now.capacity() > 1, || Q::with_capacity(1), || {})
+        self.try_replace_stale_and(null_mut, || {})
     }
 
     /// Attempts to replace the currently stale queue with `build_q()`, then calls `then()` on success, before finishing the resize.
@@ -156,12 +217,16 @@ where
     /// or other implementation-specific/spurious conditions.
     ///
     /// A collection is considered stale (and thus may be resized) once it has been observed as empty by a call to [`Resizable::try_pop`], [`Resizable::pop_mut`], [`Resizable::clear`] or [`Resizable::try_shrink_stale_mut`].
-    fn try_replace_stale_and(
-        &self,
-        should_replace: impl FnOnce(&Q) -> bool,
-        build_q: impl FnOnce() -> Q,
-        then: impl FnOnce(),
-    ) -> bool {
+    fn try_replace_stale_and(&self, build_q: impl FnOnce() -> *mut Q, then: impl FnOnce()) -> bool {
+        /// Releases the lock when dropped.
+        struct ResizeGuard<'a>(&'a AtomicBool);
+
+        impl Drop for ResizeGuard<'_> {
+            fn drop(&mut self) {
+                self.0.store(false, Ordering::Release);
+            }
+        }
+
         // loom only models `SeqCst` fences correctly, other accesses are degraded.
         #[cfg(loom)]
         crate::sync::atomic::fence(Ordering::SeqCst);
@@ -190,18 +255,13 @@ where
             return false;
         }
 
+        let guard = ResizeGuard(&self.is_resizing);
+
         #[cfg(loom)]
         crate::sync::atomic::fence(Ordering::SeqCst);
         if self.push_epoch.load(Ordering::SeqCst) != push_epoch {
             // could happen if an entire resize happens between load and this check
-            self.is_resizing.store(false, Ordering::Release);
             return false;
-        }
-
-        if !should_replace(self.get_queue(old_idx)) {
-            self.is_resizing.store(false, Ordering::Release);
-            // The operation is a noop
-            return true;
         }
 
         // at this point we know that
@@ -209,7 +269,7 @@ where
         // b) since pop_epoch == push_epoch the old queue is empty.
         // c) since (b) and active_* were both 0 at some point t, all conccurrent ops that are registered on active_*[old_idx] will now revalidate their epoch before accessing the queue
 
-        let new_queue = Box::into_raw(Box::new(build_q()));
+        let new_queue = build_q();
 
         // Safety:
         // since pop_epoch == push_epoch all concurrent threads acces the queue at push_epoch % 2.
@@ -218,16 +278,19 @@ where
 
         then();
 
-        self.is_resizing.store(false, Ordering::Release);
+        drop(guard);
 
-        // Safety:
-        // old_queue was ocnstucted from a Box::into_raw and is dropped only once, as ensured by epoch guards
-        let q = unsafe { Box::from_raw(old_queue) };
+        if !old_queue.is_null() {
+            // Safety:
+            // old_queue was consrutcted from a Box::into_raw and is dropped only once, as ensured by epoch guards.
+            // it is non-null.
+            let q = unsafe { Box::from_raw(old_queue) };
 
-        #[cfg(not(any(loom, shuttle)))]
-        debug_assert!(q.try_pop().is_none());
-        #[cfg(any(loom, shuttle))]
-        assert!(q.try_pop().is_none());
+            #[cfg(not(any(loom, shuttle)))]
+            debug_assert!(q.try_pop().is_none());
+            #[cfg(any(loom, shuttle))]
+            assert!(q.try_pop().is_none());
+        }
 
         true
     }
@@ -302,13 +365,13 @@ where
     }
 }
 
-impl<Q> BoundedCollection for Resizable<Q>
+impl<Q> Resizable<Q>
 where
     Q: BoundedCollection,
 {
-    type Item = Q::Item;
-
-    fn try_push(&self, item: Self::Item) -> Result<(), Self::Item> {
+    /// Attempts to push an item into the collection.
+    /// Returns the item as an error if the collection is full.
+    pub fn try_push(&self, item: Q::Item) -> Result<(), Q::Item> {
         let mut backoff = Backoff::new();
         loop {
             let push_epoch = self.push_epoch.load(Ordering::Acquire);
@@ -327,7 +390,9 @@ where
         }
     }
 
-    fn try_pop(&self) -> Option<Self::Item> {
+    /// Attempts to pop an item from the collection.
+    /// Returns `None` if the collection is empty.
+    pub fn try_pop(&self) -> Option<Q::Item> {
         #[cfg(any(shuttle, loom))]
         let mut backoff = Backoff::new();
 
@@ -438,7 +503,12 @@ where
         None
     }
 
-    fn capacity(&self) -> usize {
+    /// Returns the total capacity of the collection.
+    ///
+    /// The capacity of a [`Resizable`] is the [`BoundedCollection::capacity`] of the currently active sub-collection.
+    ///
+    /// Note that the capacity of a [`Resizable`] may be smaller than its length.
+    pub fn capacity(&self) -> usize {
         // the capacity of the currently active collection, i.e. the number of elements that can be pushed directly after resize
         loop {
             let push_epoch = self.push_epoch.load(Ordering::Acquire);
@@ -451,7 +521,14 @@ where
         }
     }
 
-    fn len(&self) -> usize {
+    /// Returns the current length of the collection.
+    ///
+    /// The length of a [`Resizable`] is the total [`BoundedCollection::len`] of all sub-collections, in other words the total no=umber of items contained in it.
+    ///
+    /// Note that the length of a [`Resizable`] may be larger than its capacity.
+    ///
+    /// The returned value may be stale under concurrent access and should not be used for synchronization.
+    pub fn len(&self) -> usize {
         // the total elements in the collections. Note that len can be > capacity.
         loop {
             let push_epoch = self.push_epoch.load(Ordering::Acquire);
@@ -479,7 +556,12 @@ where
         }
     }
 
-    fn is_empty(&self) -> bool {
+    /// Indicates whether the collection is empty.
+    ///
+    /// A [`Resizable`] is empty if a call to [`Resizable::try_pop`] would fail.
+    ///
+    /// The returned value may be stale under concurrent access and should not be used for synchronization.
+    pub fn is_empty(&self) -> bool {
         // the collection is empty if pop() returns None
         loop {
             let push_epoch = self.push_epoch.load(Ordering::Acquire);
@@ -507,7 +589,12 @@ where
         }
     }
 
-    fn is_full(&self) -> bool {
+    /// Indicates whether the collection is full.
+    ///
+    /// A [`Resizable`] is full, if a call to [`Resizable::try_push`] would fail.
+    ///
+    /// The returned value may be stale under concurrent access and should not be used for synchronization.
+    pub fn is_full(&self) -> bool {
         // the collection is full if push() fails
         loop {
             let push_epoch = self.push_epoch.load(Ordering::Acquire);
@@ -520,60 +607,58 @@ where
             return is_full;
         }
     }
-
-    fn with_capacity(capacity: usize) -> Self {
-        Resizable::with_capacity(capacity)
-    }
 }
 
 // convenience methods
 
 #[cfg(not(any(loom, shuttle, echeneis)))]
 impl<Q> Resizable<Q> {
-    /// Deconstructs a `Resizable` into its components.
+    /// Deconstructs a [`Resizable`] into its components.
     ///
-    /// Returns the left and right raw collections currently used by this object.
-    pub fn into_parts(self) -> [Box<Q>; 2] {
-        let left = self.cores[0].swap(null_mut(), Ordering::Acquire);
+    /// Returns the currently active and stale raw collections currently used by this object.
+    ///
+    /// The stale collection may be `None`.
+    pub fn into_parts(self) -> (Box<Q>, Option<Box<Q>>) {
+        use core::mem::ManuallyDrop;
+
+        let mut this = ManuallyDrop::new(self);
+
+        let push_epoch = *this.push_epoch.get_mut();
+
         // Safety:
         // No concurrent owners of this can happen.
         // This collection was allocated in `new` or in `grow_by` with `Box::into_raw` and was not deallocated since then.
         // the collection will be dropped after this.
-        let left = unsafe { Box::from_raw(left) };
-
-        let right = self.cores[1].swap(null_mut(), Ordering::Acquire);
-        // Safety:
-        // No concurrent owners of this can happen.
-        // This collection was allocated in `new` or in `grow_by` with `Box::into_raw` and was not deallocated since then.
-        // the collection will be dropped after this.
-        let right = unsafe { Box::from_raw(right) };
-
-        [left, right]
+        unsafe {
+            (
+                Box::from_raw(*this.cores[push_epoch % 2].get_mut()),
+                this.cores[(push_epoch + 1) % 2]
+                    .get_mut()
+                    .as_mut()
+                    .map(|ptr| Box::from_raw(ptr as *mut Q)),
+            )
+        }
     }
 
-    /// returns mutable references to both wrapped collections.
-    pub fn parts_mut(&mut self) -> [&mut Q; 2] {
-        // Safety:
-        // We are the only one accessing the wrapped collections.
-        // No need for synchronization.
-        // left and right can only be null during Drop.
-        let left = unsafe { &mut **self.cores[0].get_mut() };
-        // Safety:
-        // We are the only one accessing the wrapped collections.
-        // No need for synchronization.
-        // left and right can only be null during Drop.
-        let right = unsafe { &mut **self.cores[1].get_mut() };
-
-        [left, right]
-    }
-
-    /// Deconstructs a `Resizable` into its currently active component.
+    /// Returns mutable references to the active and the stale collection.
     ///
-    /// Returns the raw collection currently used by this object.
-    pub fn into_current(mut self) -> Box<Q> {
+    /// The stale collection may be `None`.
+    ///
+    /// **Note:** items pushed into the stale collection while no resize is being migrated are not reported by
+    /// [`Resizable::len`] and not returned by [`Resizable::try_pop`], and are lost once the stale
+    /// collection is replaced or freed. Debug builds may panic in that case.
+    pub fn parts_mut(&mut self) -> (&mut Q, Option<&mut Q>) {
         let push_epoch = *self.push_epoch.get_mut();
-        let parts = self.into_parts();
-        parts.into_iter().nth(push_epoch % 2).unwrap()
+        // Safety:
+        // We are the only one accessing the wrapped collections.
+        // No need for synchronization.
+        // left and right can only be null during Drop.
+        unsafe {
+            (
+                &mut **self.cores[push_epoch % 2].get_mut(),
+                self.cores[(push_epoch + 1) % 2].get_mut().as_mut(),
+            )
+        }
     }
 
     /// Returns a mutable reference to the currently active raw collection.
@@ -584,6 +669,23 @@ impl<Q> Resizable<Q> {
         // left and right can only be null during Drop.
         unsafe { &mut **self.cores[*self.push_epoch.get_mut() % 2].get_mut() }
     }
+
+    /// Returns a mutable reference to the currently stale raw collection, if it exists.
+    ///
+    /// **Note:** items pushed into the stale collection while no resize is being migrated are not reported by
+    /// [`Resizable::len`] and not returned by [`Resizable::try_pop`], and are lost once the stale
+    /// collection is replaced or freed. Debug builds may panic in that case.
+    pub fn stale_mut(&mut self) -> Option<&mut Q> {
+        // Safety:
+        // We are the only one accessing the wrapped collections.
+        // No need for synchronization.
+        // left and right can only be null during Drop.
+        unsafe {
+            self.cores[(*self.push_epoch.get_mut() + 1) % 2]
+                .get_mut()
+                .as_mut()
+        }
+    }
 }
 
 #[cfg(not(any(loom, shuttle, echeneis)))]
@@ -593,7 +695,7 @@ where
 {
     /// Attempts to pop an item from the collection.
     ///
-    /// This method cicumvents the logic synchronization of `Resizable::try_pop`.
+    /// This method cicumvents the logic synchronization of [`Resizable::try_pop`].
     pub fn pop_mut(&mut self) -> Option<Q::Item> {
         let pop_idx = *self.pop_epoch.get_mut() % 2;
         let push_idx = *self.push_epoch.get_mut() % 2;
@@ -602,12 +704,11 @@ where
             self.current_mut().try_pop()
         } else {
             let parts = self.parts_mut();
-            let r = parts[pop_idx]
-                .try_pop()
-                .or_else(|| parts[push_idx].try_pop());
+            let stale = parts.1.as_ref().expect("If push and pop epoch are not equal, both sub-collections are guaranteed to be non-null.");
+            let r = stale.try_pop().or_else(|| parts.0.try_pop());
 
             // `is_empty` is exact under under exclusive access.
-            if parts[pop_idx].is_empty() {
+            if stale.is_empty() {
                 *self.pop_epoch.get_mut() += 1;
             }
 
@@ -617,15 +718,18 @@ where
 
     /// Attmepts to push an item into the collection.
     ///
-    /// This method cicumvents the synchronization logic of `Resizable::try_push`.
+    /// This method cicumvents the synchronization logic of [`Resizable::try_push`].
     pub fn push_mut(&mut self, item: Q::Item) -> Result<(), Q::Item> {
         self.current_mut().try_push(item)
     }
 
     /// Clears the collection.
     pub fn clear(&mut self) {
-        for core in self.parts_mut() {
-            while core.try_pop().is_some() {}
+        let (active, stale) = self.parts_mut();
+
+        while active.try_pop().is_some() {}
+        if let Some(stale) = stale {
+            while stale.try_pop().is_some() {}
         }
 
         *self.pop_epoch.get_mut() = *self.push_epoch.get_mut();
@@ -642,9 +746,14 @@ where
             return;
         }
 
-        let parts = self.parts_mut();
-        let pop_queue = &parts[pop_epoch % 2];
-        let push_queue = &parts[push_epoch % 2];
+        let (push_queue, Some(pop_queue)) = self.parts_mut() else {
+            return;
+        };
+
+        if pop_queue.is_empty() {
+            *self.pop_epoch.get_mut() = push_epoch;
+            return;
+        }
 
         let total_items = pop_queue.len() + push_queue.len();
         let empty_collection = Q::with_capacity(total_items);
@@ -670,7 +779,7 @@ where
         // Safety:
         // since pop_epoch == push_epoch all concurrent threads access the queue at push_epoch % 2.
         // pop ensures that no pushes are in flight to the old queue anymore and that it is empty. We can safely drop it.
-        let old_queue = self.cores[pop_epoch % 2].swap(new_queue, Ordering::Relaxed);
+        let old_queue = core::mem::replace(self.cores[pop_epoch % 2].get_mut(), new_queue);
 
         *self.push_epoch.get_mut() += 1;
         *self.pop_epoch.get_mut() = push_epoch + 1;
@@ -687,29 +796,15 @@ where
     /// All remaining items are dropped if the [`Drain`] is dropped.
     pub fn drain(&mut self) -> Drain<'_, Q, impl Iterator<Item = &mut Q>> {
         // Note: we do not increment pop_epoch here, because a leaked Drain leaves items in the collection.
-        let push_epoch = *self.push_epoch.get_mut();
-        let stale_idx = (push_epoch + 1) % 2;
-
-        let [left, right] = &mut self.cores;
-        // Safety:
-        // We are the only one accessing the wrapped collections.
-        // No need for synchronization.
-        // left and right can only be null during Drop.
-        let (left, right) = unsafe { (&mut **left.get_mut(), &mut **right.get_mut()) };
-
-        let cores = if stale_idx == 0 {
-            [left, right]
-        } else {
-            [right, left]
-        };
+        let (active, stale) = self.parts_mut();
 
         Drain {
-            cores: cores.into_iter(),
+            cores: stale.into_iter().chain(core::iter::once(active)),
             next_up: None,
         }
     }
 
-    /// Attempts to replace the stale colletion with a collection of capacity 1.
+    /// Attempts to free the stale collection.
     ///
     /// Does not have to synchronize with concurrent accesses like [`Resizable::try_shrink_stale`] and may complete an ongoing resize.
     ///
@@ -719,30 +814,33 @@ where
         let pop_epoch = *self.pop_epoch.get_mut();
 
         if push_epoch != pop_epoch {
-            if self.parts_mut()[pop_epoch % 2].is_empty() {
+            let (_, Some(stale)) = self.parts_mut() else {
+                // already null, nothign to shrink
+                return true;
+            };
+
+            if stale.is_empty() {
                 *self.pop_epoch.get_mut() += 1;
             } else {
+                // there are still items in stale, we should not drop them
                 return false;
             }
         }
 
-        if self.get_queue(push_epoch + 1).capacity() <= 1 {
-            return true;
-        }
-
         let old_idx = (push_epoch + 1) % 2;
+        let old_queue = core::mem::replace(self.cores[old_idx].get_mut(), null_mut());
 
-        let new = Box::into_raw(Box::new(Q::with_capacity(1)));
-        let old_queue = core::mem::replace(self.cores[old_idx].get_mut(), new);
+        if !old_queue.is_null() {
+            // Safety:
+            // old_queue was constructed from a Box::into_raw and is dropped only once, as we have exclusive access.
+            // it is non-null.
+            let q = unsafe { Box::from_raw(old_queue) };
 
-        // Safety:
-        // old_queue was ocnstucted from a Box::into_raw and is dropped only once, as ensured by epoch guards
-        let q = unsafe { Box::from_raw(old_queue) };
-
-        #[cfg(not(any(loom, shuttle)))]
-        debug_assert!(q.try_pop().is_none());
-        #[cfg(any(loom, shuttle))]
-        assert!(q.try_pop().is_none());
+            #[cfg(not(any(loom, shuttle)))]
+            debug_assert!(q.try_pop().is_none());
+            #[cfg(any(loom, shuttle))]
+            assert!(q.try_pop().is_none());
+        }
 
         true
     }
@@ -827,20 +925,13 @@ impl<Q: BoundedCollection> IntoIterator for Resizable<Q> {
     type IntoIter = IntoIter<Q>;
     type Item = Q::Item;
 
-    fn into_iter(mut self) -> Self::IntoIter {
-        let push_epoch = *self.push_epoch.get_mut();
-        let [left, right] = self.into_parts();
+    fn into_iter(self) -> Self::IntoIter {
+        let (active, stale) = self.into_parts();
 
-        #[allow(clippy::manual_is_multiple_of)]
-        let (old, new) = if push_epoch % 2 == 0 {
-            (right, left)
-        } else {
-            (left, right)
-        };
-
+        // stale may be empty, but we should pop items from it first in any case since we assume FIFO ordering.
         IntoIter {
-            old: Some(old),
-            new: Some(new),
+            old: stale,
+            new: Some(active),
         }
     }
 }
