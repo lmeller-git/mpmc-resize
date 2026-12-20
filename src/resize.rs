@@ -82,7 +82,7 @@ impl<Q> Resizable<Q> {
     /// - They must be allocations that can be freed with a call to `drop(Box::from_raw(_))`, e.g. obtained from [`Box::into_raw`].
     /// - `active` and `stale` must not point to the same allocation.
     /// - Ownership is transferred to the returned [`Resizable`]. The pointers must not be accessed or freed by the caller afterwards.
-    #[cfg(loom)]
+    #[cfg(any(loom, echeneis))]
     pub unsafe fn from_raw_parts(active: NonNull<Q>, stale: *mut Q) -> Self {
         Self {
             cores: [AtomicPtr::new(active.as_ptr()), AtomicPtr::new(stale)],
@@ -105,7 +105,7 @@ impl<Q> Resizable<Q> {
     /// - They must be allocations that can be freed with a call to `drop(Box::from_raw(_))`, e.g. obtained from [`Box::into_raw`].
     /// - `active` and `stale` must not point to the same allocation.
     /// - Ownership is transferred to the returned [`Resizable`]. The pointers must not be accessed or freed by the caller afterwards.
-    #[cfg(not(loom))]
+    #[cfg(not(any(loom, echeneis)))]
     pub const unsafe fn from_raw_parts(active: NonNull<Q>, stale: *mut Q) -> Self {
         Self {
             cores: [AtomicPtr::new(active.as_ptr()), AtomicPtr::new(stale)],

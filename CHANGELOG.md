@@ -1,3 +1,7 @@
+# Version 0.2.1
+
+- [FIXED]: Fix cfgs on Resizable::new.
+
 # Version 0.2.0
 
 - [FIXED]: Resizable::migrate doesnt allocate a zero cap collection anymore.
