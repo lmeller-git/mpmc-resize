@@ -168,12 +168,14 @@ pub trait BoundedCollection {
 
     /// Indicates whether the collection is empty.
     /// The returned value may be stale under concurrent access and should not be used for synchronization.
+    #[inline]
     fn is_empty(&self) -> bool {
         self.len() == 0
     }
 
     /// Indicates whether the collection is full.
     /// The returned value may be stale under concurrent access and should not be used for synchronization.
+    #[inline]
     fn is_full(&self) -> bool {
         self.len() == self.capacity()
     }

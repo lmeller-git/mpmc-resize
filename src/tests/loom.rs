@@ -181,7 +181,7 @@ where
                     thread::yield_now();
                 };
                 let prev_seen = rec[item as usize].swap(true, Ordering::SeqCst);
-                assert!(!prev_seen, "Duplicate item try_popped: {}", item);
+                assert!(!prev_seen, "Duplicate item try_popped: {item}");
             }
         })
         .unwrap();

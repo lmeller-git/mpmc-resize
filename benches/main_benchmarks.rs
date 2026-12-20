@@ -17,22 +17,27 @@ pub struct ArrayQueueWrapper<T>(ArrayQueue<T>);
 impl<T> BoundedCollection for ArrayQueueWrapper<T> {
     type Item = T;
 
+    #[inline]
     fn with_capacity(capacity: usize) -> Self {
         Self(ArrayQueue::new(capacity))
     }
 
+    #[inline]
     fn try_push(&self, item: Self::Item) -> Result<(), Self::Item> {
         self.0.push(item)
     }
 
+    #[inline]
     fn try_pop(&self) -> Option<Self::Item> {
         self.0.pop()
     }
 
+    #[inline]
     fn len(&self) -> usize {
         self.0.len()
     }
 
+    #[inline]
     fn capacity(&self) -> usize {
         self.0.capacity()
     }
@@ -275,13 +280,13 @@ fn bench_reordering_metrics(c: &mut Criterion) {
     group.finish();
 
     println!("\n--- Empirical k-FIFO Reordering Results ---");
-    println!("Total Elements Processed : {}", total_popped_items);
-    println!("Reordered Element Events : {}", total_out_of_order_events);
+    println!("Total Elements Processed : {total_popped_items}");
+    println!("Reordered Element Events : {total_out_of_order_events}");
     println!(
         "Reorder Rate             : {:.4}%",
         (total_out_of_order_events as f64 / total_popped_items as f64) * 100.0
     );
-    println!("Max Displacement Rank (k): {}", max_observed_k);
+    println!("Max Displacement Rank (k): {max_observed_k}");
     println!("-------------------------------------------\n");
 }
 

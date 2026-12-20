@@ -172,5 +172,5 @@ fn push_pop_resize_impl() {
         },
         1000,
         20,
-    )
+    );
 }

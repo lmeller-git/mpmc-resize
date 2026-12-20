@@ -81,10 +81,10 @@ where
     }
 }
 
-#[cfg(not(loom))]
+#[cfg(not(any(loom, echeneis)))]
 pub(crate) use stubs::*;
 
-#[cfg(not(loom))]
+#[cfg(not(any(loom, echeneis)))]
 mod stubs {
     use alloc::vec::Vec;
 
@@ -1095,7 +1095,7 @@ mod stubs {
                 };
 
                 let prev_seen = rec[item as usize].swap(true, Ordering::SeqCst);
-                assert!(!prev_seen, "Duplicate item try_popped: {}", item);
+                assert!(!prev_seen, "Duplicate item try_popped: {item}");
             }
         });
 
