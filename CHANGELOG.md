@@ -1,6 +1,5 @@
 # Version 0.2.0
 
-- [FIXED]: Resizable Sync now depends on collection: Send.
 - [FIXED]: Resizable::migrate doesnt allocate a zero cap collection anymore.
 - [FIXED]: a panic during Resizable::resize caused all subsequent calls to resize to fail.
 - [CHANGED]: Resizable no longer implements BoundedCollection. Its methods are now inherent.
@@ -9,6 +8,10 @@
 - [CHANGED]: Resizable::try_shrink_stale and Resizable::try_shrink_stale_mut now free the stale collection instead of replacing it with one of capacity 1.
 - [REMOVED]: remove Resizable::into_current. Use Resizable::into_parts instead.
 - [ADDED]: add Resizable::from_raw_parts and Resizable::stale_mut.
+
+# Version 0.1.6
+
+- [FIXED]: Resizable was Sync if the wrapped collection was Sync but not Send, although Resizable::resize may drop it on any thread.
 
 # Version 0.1.5
 
