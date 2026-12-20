@@ -40,6 +40,11 @@ pub struct Resizable<Q> {
     _marker: PhantomData<Box<Q>>,
 }
 
+// Safety:
+// All shared state is accessed atomically and `Q` is only accessed by shared reference concurrently.
+// `Q` must additionally be Send, because `Resizable::resize` may drop a `Q` on any thread.
+unsafe impl<Q: Send + Sync> Sync for Resizable<Q> {}
+
 impl<Q> Resizable<Q> {
     /// Constructs a new `Resizable` from two raw [`BoundedCollection`] objects.
     pub fn from_parts(left: Q, right: Q) -> Self {

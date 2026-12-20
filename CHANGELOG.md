@@ -1,3 +1,7 @@
+# Version 0.1.6
+
+- [FIXED]: Resizable was Sync if the wrapped collection was Sync but not Send, although Resizable::resize may drop it on any thread.
+
 # Version 0.1.5
 
 - [FIXED]: Resizable::extend did not call Resizable::resize in release builds, silently dropping items.

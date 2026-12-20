@@ -178,7 +178,7 @@ mod stubs {
 
     pub(crate) fn len<Q>(q: Resizable<Q>)
     where
-        Q: BoundedCollection<Item = u32> + Sync,
+        Q: BoundedCollection<Item = u32> + Sync + Send,
     {
         #[cfg(any(miri, loom, shuttle))]
         const COUNT: usize = 30;
@@ -270,7 +270,7 @@ mod stubs {
 
     pub(crate) fn spsc<Q>(q: Resizable<Q>)
     where
-        Q: BoundedCollection<Item = u32> + Sync,
+        Q: BoundedCollection<Item = u32> + Sync + Send,
     {
         #[cfg(any(miri, loom, shuttle))]
         const COUNT: usize = 50;
@@ -303,7 +303,7 @@ mod stubs {
 
     pub(crate) fn mpsc<Q>(q: Resizable<Q>)
     where
-        Q: BoundedCollection<Item = u32> + Sync,
+        Q: BoundedCollection<Item = u32> + Sync + Send,
     {
         #[cfg(any(miri, loom, shuttle))]
         const COUNT: usize = 10;
@@ -343,7 +343,7 @@ mod stubs {
 
     pub(crate) fn mpmc<Q>(q: Resizable<Q>)
     where
-        Q: BoundedCollection<Item = u32> + Sync,
+        Q: BoundedCollection<Item = u32> + Sync + Send,
     {
         #[cfg(any(miri, loom, shuttle))]
         const COUNT: usize = 20;
@@ -385,7 +385,7 @@ mod stubs {
 
     pub(crate) fn mpmc_ring_buffer<Q>(q: Resizable<Q>)
     where
-        Q: BoundedCollection<Item = u32> + Sync,
+        Q: BoundedCollection<Item = u32> + Sync + Send,
     {
         #[cfg(any(miri, loom, shuttle))]
         const COUNT: usize = 20;
@@ -439,7 +439,7 @@ mod stubs {
 
     pub(crate) fn linearizable<Q>(q: Resizable<Q>)
     where
-        Q: BoundedCollection<Item = u32> + Sync,
+        Q: BoundedCollection<Item = u32> + Sync + Send,
     {
         #[cfg(any(miri, loom, shuttle))]
         const COUNT: usize = 50;
@@ -478,7 +478,7 @@ mod stubs {
 
     pub(crate) fn mpmc_ring_buf_ptr<Q>(q: Resizable<Q>)
     where
-        Q: BoundedCollection<Item = Box<usize>> + Sync,
+        Q: BoundedCollection<Item = Box<usize>> + Sync + Send,
     {
         #[cfg(any(miri, loom, shuttle))]
         const COUNT: usize = 50;
@@ -599,7 +599,7 @@ mod stubs {
 
     pub(crate) fn mpsc_grow<Q>(q: Resizable<Q>)
     where
-        Q: BoundedCollection<Item = u32> + Sync,
+        Q: BoundedCollection<Item = u32> + Sync + Send,
     {
         #[cfg(any(miri, loom, shuttle))]
         const COUNT: usize = 20;
@@ -646,7 +646,7 @@ mod stubs {
 
     pub(crate) fn mpmc_resize<Q>(q: Resizable<Q>)
     where
-        Q: BoundedCollection<Item = u32> + Sync,
+        Q: BoundedCollection<Item = u32> + Sync + Send,
     {
         #[cfg(any(miri, loom, shuttle))]
         const COUNT: usize = 30;
@@ -717,7 +717,7 @@ mod stubs {
 
     pub(crate) fn grow_storm<Q>(q: Resizable<Q>)
     where
-        Q: BoundedCollection<Item = u32> + Sync,
+        Q: BoundedCollection<Item = u32> + Sync + Send,
     {
         #[cfg(any(miri, loom, shuttle))]
         const THREADS: usize = 2;
@@ -774,7 +774,7 @@ mod stubs {
 
     pub(crate) fn oscillation_grow<Q>(q: Resizable<Q>)
     where
-        Q: BoundedCollection<Item = u32> + Sync,
+        Q: BoundedCollection<Item = u32> + Sync + Send,
     {
         #[cfg(not(any(miri, loom, shuttle)))]
         const ITER: usize = 100;
@@ -830,7 +830,7 @@ mod stubs {
 
     pub(crate) fn len_grow<Q>(q: Resizable<Q>)
     where
-        Q: BoundedCollection<Item = u32> + Sync,
+        Q: BoundedCollection<Item = u32> + Sync + Send,
     {
         #[cfg(any(miri, loom, shuttle))]
         const COUNT: usize = 30;
@@ -916,7 +916,7 @@ mod stubs {
 
     pub(crate) fn suppl_methods_chaos<Q>(q: Resizable<Q>)
     where
-        Q: BoundedCollection<Item = u32> + Sync,
+        Q: BoundedCollection<Item = u32> + Sync + Send,
     {
         #[cfg(not(any(miri, loom, shuttle)))]
         const ITERS: usize = 10_000;
@@ -1003,7 +1003,7 @@ mod stubs {
 
     pub(crate) fn linearizable_during_resize<Q>(q: Resizable<Q>)
     where
-        Q: BoundedCollection<Item = u32> + Sync,
+        Q: BoundedCollection<Item = u32> + Sync + Send,
     {
         #[cfg(any(miri, loom, shuttle))]
         const COUNT: usize = 50;
